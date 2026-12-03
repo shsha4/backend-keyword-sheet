@@ -1,0 +1,675 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 버스에서 10문제 한 장씩, 지루하지 않게 계속 넘기게 되는가? 그렇게 풀면 키워드가 남는가? -->
+<!-- Date: 2026-12-03 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#3a3f47">
+<title>백엔드 키워드 시험지</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #3a3f47; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; margin: 0 auto; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script src="data.js"></script>
+<script src="data-more.js"></script>
+<script>
+'use strict';
+// 백엔드 키워드 시험지: a vertical exam sheet of 10 multiple-choice questions, marked in red pen.
+// Built on the one-shot starter: the fixed step, the clock hook, window.game and the play and
+// figures scenes stay; everything is drawn on one canvas, tapped or keyed (1~4, Enter).
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+const W = 430;                  // logical width; the height follows the phone's shape (fit)
+let H = 860;
+const PIXEL = false;
+const SERIF = "'Nanum Myeongjo','AppleMyungjo','Noto Serif KR','Noto Serif CJK KR','Source Han Serif K','Batang','BatangChe',serif";
+const PEN = "'Nanum Pen Script','Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Noto Sans CJK KR',sans-serif";
+const FONT = SERIF;
+const TITLE = '백엔드 키워드 시험지';
+const CONTROLS = ['보기를 손가락으로 탭', '키보드: 1~4 고르기 · Enter 다음 · M 소리'];
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHEAP = params.get('render') === 'cheap';
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const events = []; // window.game.events: anything the game wants a run to see
+
+// ---- Colours (brief: Look) ----------------------------------------------------------------
+const C = { paper: '#f4efe2', paperEdge: '#e4dcc8', ink: '#2b2a28', red: '#d23a2e', redSoft: 'rgba(210,58,46,.12)',
+  pencil: '#8a857a', desk: '#3a3f47', deskDark: '#2c3037', line: '#cfc6b0', fold: '#ddd4bf' };
+
+// ---- Words (data.js, copied from On-Call's 단어장) -------------------------------------------
+const D = window.VOCA_DATA;
+const WORDS = {}, ALL = [];
+for (const [field, name, def, note] of D.words) { const id = field + ':' + name; WORDS[id] = { id, field, name, def, note }; ALL.push(id); }
+const FIELDS = D.fields;
+const fieldTitle = id => (FIELDS.find(f => f.id === id) || { title: '전체 랜덤' }).title;
+const GROUPS = D.groups.map(g => g.filter(id => WORDS[id]));
+const IN_GROUP = new Set(GROUPS.flat());
+
+// ---- Save: the phone's localStorage -------------------------------------------------------
+const SAVE_KEY = 'keyword-sheet.v1';
+function freshSave() { return { boxes: {}, at: {}, n: 0, sheets: 0, scope: 'all', muted: false }; }
+function loadSave() {
+  if (params.get('fresh') === '1') return freshSave();
+  try { const v = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); if (v && v.boxes) return Object.assign(freshSave(), v); } catch (e) { /* broken save starts over */ }
+  return freshSave();
+}
+function writeSave() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private window */ } }
+let save = loadSave();
+const weakIds = () => ALL.filter(id => save.boxes[id] === 1).sort((a, b) => (save.at[a] || 0) - (save.at[b] || 0));
+const isMastered = id => (save.boxes[id] || 0) >= tune.masterBox;
+const masteredIn = ids => ids.filter(isMastered).length;
+const poolOf = scope => scope === 'all' ? ALL : ALL.filter(id => WORDS[id].field === scope);
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let K = 1;
+function fit() { // fills the window: width 430 logical, height follows the window's shape
+  H = Math.round(Math.min(tune.maxH, Math.max(tune.minH, W * innerHeight / innerWidth)));
+  const k = Math.min(innerWidth / W, innerHeight / H); K = k;
+  const r = k * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * k) / 2)) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+  grain = null;
+}
+let grain = null;
+addEventListener('resize', fit);
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function font(size, fam = SERIF, weight = '') { return `${weight} ${size}px ${fam}`.trim(); }
+function text(s, x, y, size, c, align = 'center', fam = SERIF, weight = '') {
+  ctx.fillStyle = c; ctx.font = font(size, fam, weight); ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+/** Wraps Korean or English text to a width: breaks at spaces, and inside a word only when it must. */
+function wrap(s, maxW, f) {
+  ctx.font = f;
+  const out = []; let line = '';
+  for (const word of s.split(' ')) {
+    const tryLine = line ? line + ' ' + word : word;
+    if (ctx.measureText(tryLine).width <= maxW) { line = tryLine; continue; }
+    if (line) out.push(line);
+    line = '';
+    let chunk = '';
+    for (const ch of word) {
+      if (ctx.measureText(chunk + ch).width > maxW && chunk) { out.push(chunk); chunk = ch; } else chunk += ch;
+    }
+    line = chunk;
+  }
+  if (line) out.push(line);
+  return out.length ? out : [''];
+}
+function lines(ls, x, y, lh, size, c, align = 'left', fam = SERIF, weight = '') {
+  ls.forEach((l, i) => text(l, x, y + i * lh + lh / 2, size, c, align, fam, weight));
+}
+
+// ---- Tap regions: rebuilt each draw, tapped by pointer --------------------------------------
+let regions = [], taps = [];
+function region(x, y, w, h, act) { regions.push({ x, y, w, h, act }); }
+canvas.addEventListener('pointerdown', e => {
+  startAudio();
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+  for (let i = regions.length - 1; i >= 0; i--) {
+    const g = regions[i];
+    if (x >= g.x && x <= g.x + g.w && y >= g.y && y <= g.y + g.h) { taps.push(g.act); e.preventDefault(); return; }
+  }
+});
+
+// ---- Input: keys by position (event.code), OS key repeat ignored ------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code); // true for one step after the key goes down
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Enter') e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('pointerdown', () => startAudio());
+addEventListener('blur', () => down.clear());
+const tapped = act => { const i = taps.indexOf(act); if (i >= 0) { taps.splice(i, 1); return true; } return false; };
+const tappedPrefix = p => { const i = taps.findIndex(a => a.startsWith(p)); if (i < 0) return null; const a = taps[i]; taps.splice(i, 1); return a.slice(p.length); };
+
+// ---- Audio: started on first input, mute on M or the speaker -----------------------------
+let audio = null, muted = !!save.muted;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    // a pen-on-paper noise: fixed, not gameplay, so it uses its own little generator
+    const len = Math.floor(ac.sampleRate * 0.5), buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+    let s = 12345; for (let i = 0; i < len; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; d[i] = s / 0x3fffffff - 1; }
+    audio = { ac, out, noise: buf };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; save.muted = m; writeSave(); if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'sine', vol = 0.12, at = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime + at, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+function scratch(dur, freq, vol = 0.18, at = 0) { // the red pen on paper
+  if (!audio || muted) return;
+  const ac = audio.ac, t = ac.currentTime + at, src = ac.createBufferSource(), bp = ac.createBiquadFilter(), g = ac.createGain();
+  src.buffer = audio.noise; bp.type = 'bandpass'; bp.frequency.setValueAtTime(freq, t); bp.frequency.linearRampToValueAtTime(freq * 1.4, t + dur); bp.Q.value = 1.4;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.02); g.gain.linearRampToValueAtTime(vol * 0.7, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(bp).connect(g).connect(audio.out); src.start(t); src.stop(t + dur + 0.02);
+}
+const sfx = {
+  right() { scratch(tune.penTime, 2600, 0.16); tone(660, 0.18, 'sine', 0.06, tune.penTime * 0.8); tone(990, 0.28, 'sine', 0.05, tune.penTime * 0.8 + 0.07); },
+  wrong() { scratch(0.12, 1800, 0.2); scratch(tune.penTime * 0.8, 2600, 0.14, 0.16); tone(196, 0.3, 'triangle', 0.05, 0.05); },
+  page() { scratch(0.16, 900, 0.08); },
+  score() { scratch(tune.scoreTime * 0.6, 2200, 0.16); scratch(0.15, 2400, 0.14, tune.scoreTime * 0.7); scratch(0.15, 2400, 0.14, tune.scoreTime * 0.85); },
+};
+
+// ---- Red pen: strokes drawn over time, never closing exactly (brief: signature) -------------
+function wob(s, a) { return 1 + 0.055 * Math.sin(3 * a + s) + 0.03 * Math.sin(7 * a + s * 1.7); }
+/** A hand-drawn ellipse, p of the way drawn (0..1); it runs past its start so its ends overlap. */
+function penCircle(cx, cy, rx, ry, p, s = 0, w = 2.6, col = C.red) {
+  if (p <= 0) return;
+  const a0 = -2.2 + (s % 1) * 0.6, span = Math.PI * 2 + 0.55, n = 48, end = Math.max(2, Math.floor(n * Math.min(1, p)));
+  ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.lineWidth = pass ? w * 0.45 : w; ctx.globalAlpha = pass ? 0.5 : 0.92;
+    ctx.beginPath();
+    for (let i = 0; i <= end; i++) {
+      const a = a0 + span * i / n, k = wob(s * 3.1, a) * (1 + 0.06 * i / n);
+      const x = cx + Math.cos(a) * rx * k + (pass ? 0.8 : 0), y = cy + Math.sin(a) * ry * k + (pass ? 0.6 : 0);
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+/** A hand-drawn slash from (x1,y1) toward (x2,y2), p of the way, bowed slightly. */
+function penSlash(x1, y1, x2, y2, p, s = 0, w = 2.8, col = C.red) {
+  if (p <= 0) return;
+  const q = Math.min(1, p), bow = Math.hypot(x2 - x1, y2 - y1) * 0.06, mx = (x1 + x2) / 2 + Math.sin(s * 5) * bow, my = (y1 + y2) / 2 + Math.cos(s * 3) * bow;
+  ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.lineWidth = w;
+  ctx.beginPath(); ctx.moveTo(x1, y1);
+  const n = 16;
+  for (let i = 1; i <= Math.floor(n * q); i++) { const t = i / n, u = 1 - t; ctx.lineTo(u * u * x1 + 2 * u * t * mx + t * t * x2, u * u * y1 + 2 * u * t * my + t * t * y2); }
+  ctx.stroke();
+}
+/** A short hand underline. */
+function penLine(x1, y, x2, p, s = 0, w = 2.4) { penSlash(x1, y + Math.sin(s) * 1.5, x2, y - Math.cos(s) * 1.5, p, s, w); }
+const ease = t => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 2);
+
+// ---- The paper (desk, sheet, grain, folded corner, footer) ----------------------------------
+const PX0 = 10, PY0 = 10, PX = 28, PW = W - 56;
+function makeGrain() {
+  const g = document.createElement('canvas'); g.width = W; g.height = H;
+  const c = g.getContext('2d'); let s = 777;
+  const r = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  for (let i = 0; i < 1400; i++) {
+    const x = r() * W, y = r() * H, l = 2 + r() * 7, a = r() * Math.PI;
+    c.strokeStyle = `rgba(120,100,60,${0.03 + r() * 0.05})`; c.lineWidth = 0.6;
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); c.stroke();
+  }
+  return g;
+}
+function drawPaper(page) {
+  clear(C.desk);
+  // desk wood lines
+  ctx.strokeStyle = C.deskDark; ctx.lineWidth = 1;
+  for (let y = 7; y < H; y += 23) { ctx.beginPath(); ctx.moveTo(0, y); ctx.bezierCurveTo(W / 3, y + 3, W * 2 / 3, y - 3, W, y + 1); ctx.stroke(); }
+  const x0 = PX0, y0 = PY0, x1 = W - PX0, y1 = H - PY0, f = 30;
+  ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.fillRect(x0 + 3, y0 + 5, x1 - x0, y1 - y0); // shadow
+  ctx.fillStyle = C.paper;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1 - f, y0); ctx.lineTo(x1, y0 + f); ctx.lineTo(x1, y1); ctx.lineTo(x0, y1); ctx.closePath(); ctx.fill();
+  if (!grain) grain = makeGrain();
+  ctx.save(); ctx.clip(); ctx.drawImage(grain, 0, 0, W, H); ctx.restore();
+  // folded corner
+  ctx.fillStyle = 'rgba(0,0,0,.18)';
+  ctx.beginPath(); ctx.moveTo(x1 - f, y0); ctx.lineTo(x1 - f + 3, y0 + f + 2); ctx.lineTo(x1, y0 + f); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = C.fold;
+  ctx.beginPath(); ctx.moveTo(x1 - f, y0); ctx.lineTo(x1 - f, y0 + f); ctx.lineTo(x1, y0 + f); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = C.paperEdge; ctx.lineWidth = 1; ctx.stroke();
+  // footer: page number like an exam, and the speaker
+  text(`- ${page} -`, W / 2, H - 30, 14, C.pencil, 'center', SERIF);
+  speaker(PX + 4, H - 42, muted);
+  region(PX - 8, H - 54, 56, 44, 'mute');
+}
+/** The speaker icon, drawn: a box, a cone, and waves or a cross. */
+function speaker(x, y, off) {
+  ctx.strokeStyle = C.pencil; ctx.fillStyle = C.pencil; ctx.lineWidth = 1.6; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(x, y + 8); ctx.lineTo(x + 6, y + 8); ctx.lineTo(x + 13, y + 2); ctx.lineTo(x + 13, y + 22); ctx.lineTo(x + 6, y + 16); ctx.lineTo(x, y + 16); ctx.closePath(); ctx.fill();
+  if (off) { ctx.beginPath(); ctx.moveTo(x + 18, y + 7); ctx.lineTo(x + 27, y + 17); ctx.moveTo(x + 27, y + 7); ctx.lineTo(x + 18, y + 17); ctx.stroke(); }
+  else { for (const r of [5, 10]) { ctx.beginPath(); ctx.arc(x + 14, y + 12, r, -0.8, 0.8); ctx.stroke(); } }
+}
+/** An answer bubble: a drawn circle with its number (no font symbols). */
+function bubble(cx, cy, n, r = 10, col = C.ink, fill = false) {
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  if (fill) { ctx.fillStyle = col; ctx.fill(); }
+  ctx.strokeStyle = col; ctx.lineWidth = 1.3; ctx.stroke();
+  text(String(n), cx, cy + 1, r * 1.25, fill ? C.paper : col, 'center', SERIF, 'bold');
+}
+/** A drawn arrow head for buttons. */
+function arrow(x, y, s, col) { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x, y - s); ctx.lineTo(x + s * 1.2, y); ctx.lineTo(x, y + s); ctx.closePath(); ctx.fill(); }
+/** A button on paper: an inked box, or a red one for the main action. */
+function button(x, y, w, h, label, act, kind = 'ink', enabled = true) {
+  const col = !enabled ? C.line : kind === 'red' ? C.red : C.ink;
+  ctx.strokeStyle = col; ctx.lineWidth = kind === 'red' ? 2.2 : 1.4;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+  if (kind === 'red' && enabled) { ctx.fillStyle = C.redSoft; ctx.fillRect(x + 3, y + 3, w - 5, h - 5); }
+  const bold = kind === 'red' ? 'bold' : '';
+  ctx.font = font(16, SERIF, bold); const tw = ctx.measureText(label).width;
+  text(label, x + w / 2 - (kind === 'red' ? 8 : 0), y + h / 2 + 1, 16, col, 'center', SERIF, bold);
+  if (kind === 'red') arrow(x + w / 2 + tw / 2 + 2, y + h / 2 + 1, 5, col);
+  if (enabled) region(x, y, w, h, act);
+}
+/** The exam header: the year line, the subject, the round, the score box. */
+function header(sub, scoreDraw) {
+  text('2026학년도 백엔드 기술 키워드 평가', W / 2, 32, 13, C.pencil, 'center');
+  text('백엔드 영역', PX, 62, 24, C.ink, 'left', SERIF, 'bold');
+  text(sub, PX, 90, 14, C.pencil, 'left');
+  // name line, left of the score box
+  text('성명', 196, 64, 13, C.ink, 'left');
+  ctx.fillStyle = C.ink; ctx.fillRect(226, 73, 66, 0.8);
+  // score box
+  const bx = W - 28 - 96, by = 46, bw = 82, bh = 52;
+  ctx.strokeStyle = C.ink; ctx.lineWidth = 1.2; ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
+  ctx.beginPath(); ctx.moveTo(bx, by + 16); ctx.lineTo(bx + bw, by + 16); ctx.stroke();
+  text('점 수', bx + bw / 2, by + 9, 11.5, C.ink, 'center');
+  if (scoreDraw) scoreDraw(bx, by + 16, bw, bh - 16);
+  // the exam's double rule
+  ctx.fillStyle = C.ink; ctx.fillRect(PX, 106, PW, 2.2); ctx.fillRect(PX, 110.5, PW, 0.8);
+}
+
+// ---- Sheets: which words, in what form, with which options ---------------------------------
+function shuffle(xs) { const a = xs.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+/** The form for a word: never asked → 정의→용어; weak → its 짝 if any; known → turned around. */
+function kindFor(box, hasGroup) {
+  if (box == null || box === 0) return 'def';
+  if (box === 1) return hasGroup ? 'pair' : 'def';
+  if (box % 2 === 0) return 'term';
+  return hasGroup ? 'pair' : 'def';
+}
+function optionsFor(w, kind) {
+  const n = tune.options, picked = [w.id];
+  if (kind === 'pair') for (const id of shuffle([...new Set(GROUPS.filter(g => g.includes(w.id)).flat())])) if (picked.length < n && !picked.includes(id)) picked.push(id);
+  for (const id of shuffle(ALL.filter(id => WORDS[id].field === w.field && id !== w.id))) {
+    if (picked.length >= n) break;
+    if (!picked.includes(id) && !(kind === 'term' && WORDS[id].def === w.def)) picked.push(id);
+  }
+  return shuffle(picked);
+}
+/** A new sheet: weak words first (a few), then fresh words with a known one every few, shuffled. */
+function makeSheet(mode, scope) {
+  const N = tune.perSheet;
+  let ids;
+  if (mode === 'weak') ids = weakIds().slice(0, N);
+  else {
+    const pool = poolOf(scope);
+    const weak = pool.filter(id => save.boxes[id] === 1).sort((a, b) => (save.at[a] || 0) - (save.at[b] || 0)).slice(0, tune.weakPerSheet);
+    const fresh = shuffle(pool.filter(id => save.boxes[id] == null));
+    const known = shuffle(pool.filter(id => (save.boxes[id] || 0) > 1)).sort((a, b) => save.boxes[a] - save.boxes[b] || (save.at[a] || 0) - (save.at[b] || 0));
+    const rest = [];
+    for (let k = 0; rest.length < N - weak.length && (fresh.length || known.length); k++) rest.push(((k % tune.knownEvery === tune.knownEvery - 1 && known.length) || !fresh.length ? known : fresh).shift());
+    ids = weak.concat(rest);
+  }
+  return shuffle(ids).map(id => { const kind = kindFor(save.boxes[id], IN_GROUP.has(id)); return { id, kind, opts: optionsFor(WORDS[id], kind) }; });
+}
+
+// ---- Scenes -------------------------------------------------------------------------------
+let scene, state;
+function reset() {
+  seed = Number(params.get('seed')) || (CONFIG.seed + save.sheets * 7919);
+  state = { t: 0, score: 0, gained: '', sel: 0, qs: [], qi: 0, picks: [], phase: 'ask', markT: 0, flipT: 0, scoreT: 0,
+    mode: 'all', newlyMastered: 0, right: 0 };
+}
+const scopes = () => ['all', ...FIELDS.map(f => f.id)];
+function startSheet(mode) {
+  const scope = save.scope;
+  reset();
+  state.mode = mode;
+  state.qs = makeSheet(mode, scope);
+  if (!state.qs.length) return;
+  state.flipT = 0;
+  scene = 'play'; sfx.page();
+  events.push({ type: 'sheet', mode, scope, n: state.qs.length });
+}
+function answer(i) {
+  const q = state.qs[state.qi];
+  if (state.phase !== 'ask' || i < 0 || i >= q.opts.length) return;
+  const ok = q.opts[i] === q.id, before = isMastered(q.id);
+  state.picks[state.qi] = i; state.phase = 'marked'; state.markT = state.t;
+  const b = save.boxes[q.id];
+  save.boxes[q.id] = ok ? (b == null || b === 0 ? 2 : b === 1 ? 2 : b + 1) : 1;
+  save.at[q.id] = ++save.n;
+  if (!before && isMastered(q.id)) state.newlyMastered++;
+  if (ok) { state.right++; state.score = Math.round(state.right * 100 / state.qs.length); }
+  writeSave();
+  ok ? sfx.right() : sfx.wrong();
+  events.push({ type: 'answer', id: q.id, ok });
+}
+function next() {
+  if (state.phase !== 'marked') return;
+  if (state.qi + 1 < state.qs.length) { state.qi++; state.phase = 'ask'; state.flipT = state.t; sfx.page(); return; }
+  save.sheets++; writeSave();
+  state.gained = state.newlyMastered ? `외운 단어 +${state.newlyMastered}` : '';
+  scene = 'results'; state.scoreT = state.t; sfx.score();
+  events.push({ type: 'results', score: state.score });
+}
+const instruction = { def: '다음 설명에 해당하는 용어는?', term: '다음 용어의 뜻으로 알맞은 것은?', pair: '다음 설명에 해당하는 것은? (헷갈리는 짝)' };
+
+/** Lays the current question out at font size f; returns the blocks and whether it fits. */
+function layoutQ(f) {
+  const q = state.qs[state.qi], w = WORDS[q.id];
+  const L = { f, q, w };
+  let y = 150;
+  const ilh = Math.round((f - 1) * 1.45);
+  L.instr = { y, lh: ilh, ls: wrap(instruction[q.kind], PW - 36, font(f - 1, SERIF, 'bold')) };
+  y += L.instr.ls.length * ilh + 10;
+  const pf = q.kind === 'term' ? f + 3 : f, plh = Math.round(pf * 1.5), pfont = font(pf, SERIF, q.kind === 'term' ? 'bold' : '');
+  const pls = wrap(q.kind === 'term' ? w.name : w.def, PW - 32, pfont);
+  L.box = { y, h: pls.length * plh + 24, ls: pls, lh: plh, f: pf, bold: q.kind === 'term' };
+  y += L.box.h + 16;
+  const olh = Math.round(f * 1.45);
+  L.opts = q.opts.map(id => {
+    const ls = wrap(q.kind === 'term' ? WORDS[id].def : WORDS[id].name, PW - 44, font(f));
+    const h = Math.max(30, ls.length * olh + 8), o = { y, h, ls, lh: olh, id };
+    y += h + 6; return o;
+  });
+  y += 6;
+  const nf = f - 1, nlh = Math.round(nf * 1.5);
+  const ni = q.opts.indexOf(q.id) + 1;
+  y += 4;
+  L.note = { y, f: nf, lh: nlh,
+    head: wrap(`정답 ${ni}번 ${w.name}`, PW - 8, font(nf, PEN, 'bold')),
+    ls: wrap(w.note, PW - 8, font(nf, PEN)) };
+  y += (L.note.head.length + L.note.ls.length) * nlh + 4;
+  L.bottom = y;
+  L.btnY = H - 112;
+  L.fits = y <= L.btnY - 6;
+  return L;
+}
+function layoutFit() {
+  for (let f = tune.fontMax; f >= tune.fontMin; f--) { const L = layoutQ(f); if (L.fits) return L; }
+  return layoutQ(tune.fontMin);
+}
+/** The 10 little boxes under the header: where you are, and how each went. */
+function progressRow(y) {
+  const n = state.qs.length, s = 18, gap = Math.min(10, (PW - 120 - n * s) / Math.max(1, n - 1));
+  text(`문항 ${Math.min(state.qi + 1, n)} / ${n}`, PX, y + s / 2, 14, C.ink, 'left', SERIF, 'bold');
+  const x0 = W - 28 - (n * s + (n - 1) * gap);
+  for (let i = 0; i < n; i++) {
+    const x = x0 + i * (s + gap), q = state.qs[i];
+    ctx.strokeStyle = i === state.qi && scene === 'play' ? C.ink : C.line; ctx.lineWidth = i === state.qi && scene === 'play' ? 1.6 : 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, s, s);
+    const p = state.picks[i];
+    if (p == null) continue;
+    const ok = q.opts[p] === q.id, prog = i === state.qi && scene === 'play' ? ease((state.t - state.markT) / tune.penTime) : 1;
+    if (ok) penCircle(x + s / 2, y + s / 2, 6, 6, prog, i + 0.3, 1.8);
+    else penSlash(x + 3, y + s - 3, x + s - 3, y + 3, prog, i, 2);
+  }
+}
+
+const scenes = {
+  // Every mark and drawn piece side by side, named (the outline check).
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      regions = [];
+      drawPaper(0);
+      text('그려진 것들', W / 2, 40, 20, C.ink, 'center', SERIF, 'bold');
+      const items = [
+        ['정답 동그라미', (x, y) => { text('3.', x, y, 22, C.ink, 'center', SERIF, 'bold'); penCircle(x, y, 22, 18, 1, 1.3); }],
+        ['오답 빗금', (x, y) => { text('4.', x, y, 22, C.ink, 'center', SERIF, 'bold'); penSlash(x - 18, y + 20, x + 20, y - 20, 1, 2); }],
+        ['보기 번호', (x, y) => { for (let i = 0; i < 4; i++) bubble(x - 39 + i * 26, y, i + 1); }],
+        ['고른 보기', (x, y) => { bubble(x - 14, y, 2, 10, C.ink, true); bubble(x + 14, y, 3); }],
+        ['정답 표시', (x, y) => { bubble(x, y, 2); penCircle(x, y, 16, 15, 1, 0.7, 2.2); }],
+        ['오답 보기', (x, y) => { bubble(x, y, 1, 10, C.ink, true); penSlash(x - 14, y + 13, x + 14, y - 13, 1, 0.4, 2.4); }],
+        ['점수와 밑줄', (x, y) => { ctx.save(); ctx.translate(x, y - 6); ctx.rotate(-0.08); text('80', 0, 0, 34, C.red, 'center', PEN, 'bold'); ctx.restore(); penLine(x - 30, y + 14, x + 30, 1, 1); penLine(x - 26, y + 20, x + 32, 1, 2); }],
+        ['진행 칸', (x, y) => { for (let i = 0; i < 3; i++) { ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.strokeRect(x - 36 + i * 26, y - 9, 18, 18); } penCircle(x - 27, y, 6, 6, 1, 0.3, 1.8); penSlash(x - 7, y + 6, x + 5, y - 6, 1, 1, 2); }],
+        ['소리 켬', (x, y) => speaker(x - 14, y - 12, false)],
+        ['소리 끔', (x, y) => speaker(x - 14, y - 12, true)],
+        ['다음 화살표', (x, y) => arrow(x - 4, y, 9, C.red)],
+        ['고른 영역', (x, y) => { text('네트워크', x, y, 15, C.ink); penCircle(x, y, 44, 15, 1, 2.2, 2.2); }],
+      ];
+      items.forEach(([name, fn], i) => {
+        const cx = PX + PW / 4 + (i % 2) * PW / 2, cy = 110 + Math.floor(i / 2) * 105;
+        fn(cx, cy);
+        text(name, cx, cy + 42, 14, C.pencil);
+      });
+    },
+  },
+  title: {
+    update(dt) {
+      state.t += dt;
+      const sc = scopes();
+      let i = sc.indexOf(save.scope); if (i < 0) i = 0;
+      if (pressed('ArrowDown')) i = Math.min(sc.length - 1, i + 2);
+      if (pressed('ArrowUp')) i = Math.max(0, i - 2);
+      if (pressed('ArrowRight')) i = Math.min(sc.length - 1, i + 1);
+      if (pressed('ArrowLeft')) i = Math.max(0, i - 1);
+      const t = tappedPrefix('scope:'); if (t) i = sc.indexOf(t);
+      if (sc[i] !== save.scope) { save.scope = sc[i]; writeSave(); state.selT = state.t; scratch(0.12, 2400, 0.1); }
+      if (pressed('Enter') || pressed('Space') || tapped('start')) { startSheet('all'); return; }
+      if ((pressed('KeyR') || tapped('weak')) && weakIds().length) startSheet('weak');
+    },
+    draw() {
+      regions = [];
+      drawPaper(save.sheets + 1);
+      header(`제 ${save.sheets + 1}회 · 응시 영역을 고르세요`, null);
+      const weak = weakIds().length, mast = masteredIn(ALL);
+      text('백엔드 키워드 시험지', W / 2, 150, 28, C.ink, 'center', SERIF, 'bold');
+      text(`${FIELDS.length}개 영역 · ${ALL.length}개 키워드 · 한 장에 ${tune.perSheet}문항`, W / 2, 182, 14, C.pencil);
+      // stats strip
+      const sy = 204, sw = PW / 3;
+      [['푼 시험지', `${save.sheets}장`], ['외운 키워드', `${mast}`], ['오답노트', `${weak}개`]].forEach(([k, v], i) => {
+        const x = PX + i * sw;
+        if (i) { ctx.fillStyle = C.line; ctx.fillRect(x, sy + 4, 1, 40); }
+        text(k, x + sw / 2, sy + 13, 12.5, C.pencil);
+        text(v, x + sw / 2, sy + 36, 19, i === 2 && weak ? C.red : C.ink, 'center', SERIF, 'bold');
+      });
+      ctx.fillStyle = C.ink; ctx.fillRect(PX, sy + 56, PW, 0.8);
+      // scope chips: 2 columns
+      const sc = scopes(), cw = (PW - 10) / 2, top = sy + 72;
+      const avail = H - 196 - top, ch = Math.max(26, Math.min(34, Math.floor(avail / Math.ceil(sc.length / 2))));
+      sc.forEach((id, i) => {
+        const x = PX + (i % 2) * (cw + 10), y = top + Math.floor(i / 2) * ch;
+        const ids = poolOf(id), sel = id === save.scope;
+        const label = id === 'all' ? '전체 랜덤' : fieldTitle(id);
+        let lf = 14; ctx.font = font(lf, SERIF, sel ? 'bold' : ''); while (lf > 11 && ctx.measureText(label).width > cw - 52) ctx.font = font(--lf, SERIF, sel ? 'bold' : '');
+        text(label, x + 6, y + ch / 2, lf, sel ? C.red : C.ink, 'left', SERIF, sel ? 'bold' : '');
+        text(`${masteredIn(ids)}/${ids.length}`, x + cw - 4, y + ch / 2 + 1, 12, C.pencil, 'right');
+        ctx.fillStyle = C.line; ctx.fillRect(x, y + ch - 1, cw, 0.7);
+        if (sel) penCircle(x + cw / 2 - 6, y + ch / 2, cw / 2 - 2, ch / 2 - 1, ease((state.t - (state.selT || -9)) / tune.penTime), i + 0.5, 2);
+        region(x, y, cw, ch, 'scope:' + id);
+      });
+      // buttons
+      const by = H - 186;
+      button(PX, by, PW, 48, '시험 시작', 'start', 'red');
+      button(PX, by + 56, PW, 40, `오답노트만 풀기 (${weak})`, 'weak', 'ink', weak > 0);
+      lines(CONTROLS, W / 2, H - 84, 16, 12.5, C.pencil, 'center');
+    },
+  },
+  play: {
+    update(dt) {
+      state.t += dt;
+      if (pressed('Escape') || tapped('title')) { scene = 'title'; return; }
+      if (state.phase === 'ask') {
+        for (let i = 0; i < 5; i++) if (pressed('Digit' + (i + 1)) || pressed('Numpad' + (i + 1))) answer(i);
+        const t = tappedPrefix('opt:'); if (t != null) answer(Number(t));
+        if (state.phase === 'ask' && (pressed('ArrowDown') || pressed('ArrowUp'))) {
+          const n = state.qs[state.qi].opts.length, c = state.cursor == null ? -1 : state.cursor;
+          state.cursor = pressed('ArrowDown') ? (c + 1) % n : (c - 1 + n) % n;
+        }
+        if (state.phase === 'ask' && state.cursor != null && (pressed('Enter') || pressed('Space'))) answer(state.cursor);
+      } else if (state.phase === 'marked') {
+        const ready = state.t - state.markT > tune.penTime * 0.6;
+        if (ready && (pressed('Enter') || pressed('Space') || tapped('next'))) { state.cursor = null; next(); }
+      }
+      taps = [];
+    },
+    draw() {
+      regions = [];
+      drawPaper(state.qi + 1);
+      header(`제 ${save.sheets + 1}회 · ${state.mode === 'weak' ? '오답노트' : fieldTitle(save.scope)}`, null);
+      progressRow(118);
+      const L = layoutFit(), q = L.q, f = L.f;
+      const flip = tune.flipTime ? ease((state.t - state.flipT) / tune.flipTime) : 1;
+      ctx.save(); ctx.globalAlpha = flip; ctx.translate(0, (1 - flip) * 24);
+      const marked = state.phase === 'marked', pick = state.picks[state.qi], ok = marked && q.opts[pick] === q.id;
+      const pp = marked ? ease((state.t - state.markT) / tune.penTime) : 0;
+      // number and instruction
+      const ny = L.instr.y + L.instr.lh / 2;
+      text(`${state.qi + 1}.`, PX + 14, ny, f + 4, C.ink, 'center', SERIF, 'bold');
+      lines(L.instr.ls, PX + 34, L.instr.y, L.instr.lh, f - 1, C.ink, 'left', SERIF, 'bold');
+      if (marked) { if (ok) penCircle(PX + 14, ny, 20, 17, pp, state.qi + 0.2, 2.8); else penSlash(PX - 4, ny + 20, PX + 34, ny - 20, pp, state.qi, 3); }
+      // the passage box
+      ctx.strokeStyle = C.ink; ctx.lineWidth = 1.1; ctx.strokeRect(PX + 0.5, L.box.y + 0.5, PW, L.box.h);
+      lines(L.box.ls, L.box.bold ? W / 2 : PX + 16, L.box.y + 12, L.box.lh, L.box.f, C.ink, L.box.bold ? 'center' : 'left', SERIF, L.box.bold ? 'bold' : '');
+      // options
+      L.opts.forEach((o, i) => {
+        const cy = o.y + Math.min(o.h, o.lh + 8) / 2, bx = PX + 13;
+        const chosen = pick === i, cursor = !marked && state.cursor === i;
+        if (cursor) { ctx.fillStyle = 'rgba(43,42,40,.06)'; ctx.fillRect(PX, o.y, PW, o.h); }
+        bubble(bx, cy, i + 1, 10.5, C.ink, chosen);
+        lines(o.ls, PX + 34, o.y + 4, o.lh, f, marked && !chosen && o.id !== q.id ? C.pencil : C.ink, 'left');
+        if (marked && o.id === q.id) penCircle(bx, cy, 16, 15, ok ? pp : ease((state.t - state.markT - tune.penTime * 0.6) / tune.penTime), i + 0.7, 2.4);
+        if (marked && chosen && !ok) penSlash(bx - 15, cy + 14, bx + 15, cy - 14, pp, i + 0.4, 2.6);
+        if (!marked) region(PX - 10, o.y - 3, PW + 20, o.h + 6, 'opt:' + i);
+      });
+      // the exam's dashed rule between the options and the margin note
+      ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(PX, L.note.y - 4); ctx.lineTo(PX + PW, L.note.y - 4); ctx.stroke(); ctx.setLineDash([]);
+      // the red note in the margin
+      if (marked) {
+        const np = (state.t - state.markT - tune.penTime - tune.noteDelay) / 0.25;
+        if (np > 0) {
+          ctx.globalAlpha = flip * Math.min(1, np);
+          const N = L.note; let y = N.y;
+          if (!ok) { lines(N.head, PX + 4, y, N.lh, N.f, C.red, 'left', PEN, 'bold'); y += N.head.length * N.lh; }
+          lines(N.ls, PX + 4, y, N.lh, N.f, C.red, 'left', PEN);
+          y += N.ls.length * N.lh;
+          // what the wrong pick means, when there is room
+          if (!ok && q.kind !== 'term') {
+            const pw = WORDS[q.opts[pick]], pls = wrap(`(고른 ${pw.name}: ${pw.def})`, PW - 8, font(N.f - 1, SERIF));
+            if (y + pls.length * N.lh <= L.btnY - 6) lines(pls, PX + 4, y + 2, N.lh - 1, N.f - 1, C.pencil, 'left');
+          }
+        }
+      }
+      ctx.restore();
+      // the next button
+      if (marked) button(PX, L.btnY, PW, 50, state.qi + 1 < state.qs.length ? '다음 문항' : '채점 결과 보기', 'next', 'red');
+      else text('보기를 탭해서 답하세요', W / 2, L.btnY + 25, 14, C.pencil);
+    },
+  },
+  results: {
+    update(dt) {
+      state.t += dt;
+      if (pressed('Enter') || pressed('Space') || tapped('again')) { startSheet('all'); return; }
+      if ((pressed('KeyR') || tapped('weak')) && weakIds().length) { startSheet('weak'); return; }
+      if (pressed('Escape') || tapped('title')) { reset(); scene = 'title'; }
+    },
+    draw() {
+      regions = [];
+      drawPaper(save.sheets);
+      const st = (state.t - state.scoreT) / tune.scoreTime;
+      header(`제 ${save.sheets}회 · ${state.mode === 'weak' ? '오답노트' : fieldTitle(save.scope)} · 채점 완료`, (x, y, w, h) => {
+        const p = ease(st / 0.6);
+        ctx.save(); ctx.globalAlpha = p; ctx.translate(x + w / 2, y + h / 2 - 1); ctx.rotate(-0.07);
+        text(String(state.score), -6, -3, 28, C.red, 'center', PEN, 'bold'); text('점', 26, 2, 14, C.red, 'center', PEN, 'bold'); ctx.restore();
+      });
+      penLine(W - 118, 93, W - 54, ease((st - 0.6) / 0.2), 1.1, 2.2);
+      penLine(W - 114, 97, W - 50, ease((st - 0.8) / 0.2), 2.3, 2);
+      progressRow(122);
+      const wrongs = state.qs.filter((q, i) => q.opts[state.picks[i]] !== q.id);
+      const weak = weakIds().length;
+      let y = 166;
+      text(`${state.qs.length}문항 중 ${state.right}문항 정답`, PX, y, 18, C.ink, 'left', SERIF, 'bold');
+      y += 26;
+      text([state.gained, `오답노트 ${weak}개`, `외운 키워드 ${masteredIn(ALL)}/${ALL.length}`].filter(Boolean).join(' · '), PX, y, 14, C.pencil, 'left');
+      y += 22;
+      ctx.fillStyle = C.ink; ctx.fillRect(PX, y, PW, 0.8); y += 12;
+      const by = H - 192;
+      if (!wrongs.length) {
+        text('틀린 문항이 없습니다.', W / 2, y + 40, 18, C.red, 'center', PEN, 'bold');
+        penCircle(W / 2, y + 40, 110, 26, ease((st - 1) / 0.5), 3.3, 2.4);
+      } else {
+        text('다시 볼 키워드', PX, y + 10, 15, C.red, 'left', PEN, 'bold'); y += 28;
+        let shown = 0;
+        for (const q of wrongs) {
+          const w = WORDS[q.id];
+          const dls = wrap(w.def, PW - 26, font(14)).slice(0, 2);
+          const need = 22 + dls.length * 19 + 8;
+          if (y + need > by - 24) break;
+          penSlash(PX + 2, y + 16, PX + 14, y + 2, 1, shown, 2);
+          text(w.name, PX + 22, y + 9, 16, C.ink, 'left', SERIF, 'bold');
+          lines(dls, PX + 22, y + 20, 19, 14, C.ink, 'left');
+          y += need; shown++;
+        }
+        if (shown < wrongs.length) text(`외 ${wrongs.length - shown}개는 오답노트에`, PX + 22, y + 6, 13, C.pencil, 'left');
+      }
+      button(PX, by, PW, 50, '다음 장 풀기', 'again', 'red');
+      button(PX, by + 60, (PW - 10) / 2, 42, `오답노트 (${weak})`, 'weak', 'ink', weak > 0);
+      button(PX + (PW + 10) / 2, by + 60, (PW - 10) / 2, 42, '표지로', 'title', 'ink');
+      text('Enter 다음 장 · R 오답노트 · Esc 표지', W / 2, by + 124, 12.5, C.pencil);
+    },
+  },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM') || tapped('mute')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); taps = [];
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'play' || scene === 'results') { startSheet('all'); if (params.get('scene') === 'results') { while (scene === 'play') { answer(0); state.t += 1; next(); } } }
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>

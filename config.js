@@ -1,0 +1,28 @@
+// PROTOTYPE - NOT FOR PRODUCTION
+// Question: 버스에서 10문제 한 장씩, 지루하지 않게 계속 넘기게 되는가? 그렇게 풀면 키워드가 남는가?
+// Date: 2026-12-03
+// Every tuning value lives here, each with value, min, max and step. The game reads them live
+// through tune.<name> (index.html); the tweak panel, an add-on, writes them back here.
+window.CONFIG = {
+  seed: 1, // every gameplay random call reads rng(), seeded from this plus the sheets solved (or ?seed=)
+  volume: { value: 0.5, min: 0, max: 1, step: 0.05 },
+
+  // ---- 시험지 한 장 ----
+  perSheet: { value: 10, min: 4, max: 20, step: 1 },      // 문항 수 (한 문항 = 100 / perSheet 점)
+  options: { value: 4, min: 3, max: 5, step: 1 },         // 보기 수
+  weakPerSheet: { value: 4, min: 0, max: 10, step: 1 },   // 한 장에 섞는 오답노트 단어 최대 수 (나머지는 새 단어·아는 단어)
+  knownEvery: { value: 3, min: 2, max: 6, step: 1 },      // 새 단어 사이에 아는 단어를 몇 번째마다 하나씩 (뒤집힌 형식으로)
+  masterBox: { value: 3, min: 2, max: 6, step: 1 },       // 이 상자에 닿으면 "외운 단어" (첫 정답 = 2, 그 뒤 정답마다 +1, 오답 = 1)
+
+  // ---- 빨간 펜 ----
+  penTime: { value: 0.38, min: 0.1, max: 1.2, step: 0.02 },   // 동그라미/빗금 한 획에 걸리는 초
+  noteDelay: { value: 0.22, min: 0, max: 1, step: 0.02 },     // 획이 끝나고 해설이 적히기까지 초
+  flipTime: { value: 0.22, min: 0, max: 0.8, step: 0.02 },    // 다음 문항이 올라오는 초
+  scoreTime: { value: 0.7, min: 0.1, max: 2, step: 0.05 },    // 점수 숫자와 밑줄 두 줄이 그려지는 초
+
+  // ---- 화면 ----
+  fontMax: { value: 18, min: 14, max: 24, step: 1 },   // 문항 글씨 최대 (논리 px); 긴 문항은 맞을 때까지 줄인다
+  fontMin: { value: 14, min: 11, max: 18, step: 1 },   // 문항 글씨 최소
+  minH: { value: 760, min: 600, max: 900, step: 10 },  // 시험지 높이 범위 (너비 430 기준); 폰 화면 비율에 맞춰 늘어난다
+  maxH: { value: 960, min: 800, max: 1200, step: 10 },
+};
