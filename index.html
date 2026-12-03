@@ -36,7 +36,7 @@ const SERIF = "'Nanum Myeongjo','AppleMyungjo','Noto Serif KR','Noto Serif CJK K
 const PEN = "'Nanum Pen Script','Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Noto Sans CJK KR',sans-serif";
 const FONT = SERIF;
 const TITLE = '백엔드 키워드 시험지';
-const CONTROLS = ['보기를 손가락으로 탭', '키보드: 1~4 고르기 · Enter 다음 · M 소리'];
+const CONTROLS = ['답을 먼저 떠올리고 → 가림판 탭 → 보기 탭', '키보드: Enter 보기 열기 · 1~4 고르기 · M 소리'];
 const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
 const CHEAP = params.get('render') === 'cheap';
 let seed;
@@ -50,7 +50,7 @@ const events = []; // window.game.events: anything the game wants a run to see
 
 // ---- Colours (brief: Look) ----------------------------------------------------------------
 const C = { paper: '#f4efe2', paperEdge: '#e4dcc8', ink: '#2b2a28', red: '#d23a2e', redSoft: 'rgba(210,58,46,.12)',
-  pencil: '#8a857a', solved: '#b5ad9c', desk: '#3a3f47', deskDark: '#2c3037', line: '#cfc6b0', fold: '#ddd4bf' };
+  pencil: '#8a857a', solved: '#b5ad9c', cover: '#e6dfcc', desk: '#3a3f47', deskDark: '#2c3037', line: '#cfc6b0', fold: '#ddd4bf' };
 
 // ---- Words (data.js, copied from On-Call's 단어장) -------------------------------------------
 const D = window.VOCA_DATA;
@@ -275,6 +275,24 @@ function speaker(x, y, off) {
   if (off) { ctx.beginPath(); ctx.moveTo(x + 18, y + 7); ctx.lineTo(x + 27, y + 17); ctx.moveTo(x + 27, y + 7); ctx.lineTo(x + 18, y + 17); ctx.stroke(); }
   else { for (const r of [5, 10]) { ctx.beginPath(); ctx.arc(x + 14, y + 12, r, -0.8, 0.8); ctx.stroke(); } }
 }
+/** The cover over the options: a slip of thicker paper, pencil-hatched, with what to recall. */
+function drawCover(x, y, w, h, kind) {
+  ctx.fillStyle = 'rgba(0,0,0,.12)'; ctx.fillRect(x + 2, y + 3, w, h);
+  ctx.fillStyle = C.cover; ctx.fillRect(x, y, w, h);
+  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.strokeStyle = 'rgba(138,133,122,.22)'; ctx.lineWidth = 1;
+  for (let d = -h; d < w; d += 9) { ctx.beginPath(); ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); ctx.stroke(); }
+  ctx.restore();
+  ctx.strokeStyle = C.pencil; ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1); ctx.setLineDash([]);
+  // a tab of tape at the top, as if stuck on by hand
+  ctx.fillStyle = 'rgba(230,214,170,.85)'; ctx.save(); ctx.translate(x + w / 2, y + 2); ctx.rotate(-0.03); ctx.fillRect(-34, -8, 68, 15); ctx.restore();
+  const cy = y + h / 2, lineA = kind === 'term' ? '뜻을 먼저 머릿속으로 설명해 보세요' : '용어를 먼저 떠올려 보세요';
+  const bw = Math.min(w - 24, 300);
+  ctx.fillStyle = C.paper; ctx.fillRect(x + (w - bw) / 2, cy - 30, bw, 60);
+  ctx.strokeStyle = C.ink; ctx.lineWidth = 1; ctx.strokeRect(x + (w - bw) / 2 + 0.5, cy - 29.5, bw - 1, 59);
+  text(lineA, x + w / 2, cy - 10, 16, C.ink, 'center', SERIF, 'bold');
+  text('떠올렸으면 탭해서 보기 열기', x + w / 2, cy + 14, 13, C.pencil, 'center');
+}
 /** An answer bubble: a drawn circle with its number (no font symbols). */
 function bubble(cx, cy, n, r = 10, col = C.ink, fill = false) {
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -357,6 +375,8 @@ function reset() {
     mode: 'all', newlyMastered: 0, right: 0 };
 }
 const scopes = () => ['all', ...FIELDS.map(f => f.id)];
+/** Each question opens with its options covered (recall first), unless config turns it off. */
+const firstPhase = () => tune.recallFirst ? 'recall' : 'ask';
 function startSheet(mode) {
   const scope = save.scope;
   reset();
@@ -364,6 +384,7 @@ function startSheet(mode) {
   state.qs = makeSheet(mode, scope);
   if (!state.qs.length) return;
   state.flipT = 0;
+  state.phase = firstPhase();
   scene = 'play'; sfx.page();
   events.push({ type: 'sheet', mode, scope, n: state.qs.length });
 }
@@ -383,7 +404,7 @@ function answer(i) {
 }
 function next() {
   if (state.phase !== 'marked') return;
-  if (state.qi + 1 < state.qs.length) { state.qi++; state.phase = 'ask'; state.flipT = state.t; sfx.page(); return; }
+  if (state.qi + 1 < state.qs.length) { state.qi++; state.phase = firstPhase(); state.flipT = state.t; sfx.page(); return; }
   save.sheets++; writeSave();
   state.gained = state.newlyMastered ? `외운 단어 +${state.newlyMastered}` : '';
   scene = 'results'; state.scoreT = state.t; sfx.score();
@@ -464,6 +485,7 @@ const scenes = {
         ['소리 끔', (x, y) => speaker(x - 14, y - 12, true)],
         ['다음 화살표', (x, y) => arrow(x - 4, y, 9, C.red)],
         ['고른 영역', (x, y) => { text('네트워크', x, y, 15, C.ink); penCircle(x, y, 44, 15, 1, 2.2, 2.2); }],
+        ['가림판', (x, y) => { ctx.save(); ctx.translate(x, y); ctx.scale(0.45, 0.45); drawCover(-170, -70, 340, 140, 'def'); ctx.restore(); }],
       ];
       items.forEach(([name, fn], i) => {
         const cx = PX + PW / 4 + (i % 2) * PW / 2, cy = 110 + Math.floor(i / 2) * 105;
@@ -535,7 +557,14 @@ const scenes = {
     update(dt) {
       state.t += dt;
       if (pressed('Escape') || tapped('title')) { scene = 'title'; return; }
-      if (state.phase === 'ask') {
+      if (state.phase === 'recall') {
+        // recall first: any number key, Enter, Space or a tap on the cover only lifts it
+        let lift = tapped('reveal') || pressed('Enter') || pressed('Space');
+        for (let i = 0; i < 5; i++) if (pressed('Digit' + (i + 1)) || pressed('Numpad' + (i + 1))) lift = true;
+        if (lift) { state.phase = 'ask'; state.revealT = state.t; scratch(0.1, 1200, 0.15); events.push({ type: 'reveal', t: state.t }); }
+      } else if (state.phase === 'ask' && state.t - (state.revealT ?? -9) < tune.revealGuard) {
+        // just lifted: a second tap of the same finger does not answer yet
+      } else if (state.phase === 'ask') {
         for (let i = 0; i < 5; i++) if (pressed('Digit' + (i + 1)) || pressed('Numpad' + (i + 1))) answer(i);
         const t = tappedPrefix('opt:'); if (t != null) answer(Number(t));
         if (state.phase === 'ask' && (pressed('ArrowDown') || pressed('ArrowUp'))) {
@@ -576,8 +605,18 @@ const scenes = {
         lines(o.ls, PX + 34, o.y + 4, o.lh, f, marked && !chosen && o.id !== q.id ? C.pencil : C.ink, 'left');
         if (marked && o.id === q.id) penCircle(bx, cy, 16, 15, ok ? pp : ease((state.t - state.markT - tune.penTime * 0.6) / tune.penTime), i + 0.7, 2.4);
         if (marked && chosen && !ok) penSlash(bx - 15, cy + 14, bx + 15, cy - 14, pp, i + 0.4, 2.6);
-        if (!marked) region(PX - 10, o.y - 3, PW + 20, o.h + 6, 'opt:' + i);
+        if (!marked && state.phase === 'ask') region(PX - 10, o.y - 3, PW + 20, o.h + 6, 'opt:' + i);
       });
+      // the cover over the options: recall the answer first, then lift it
+      const lifting = state.phase === 'ask' && state.t - (state.revealT ?? -9) < tune.revealTime;
+      if (state.phase === 'recall' || lifting) {
+        const lp = lifting ? ease((state.t - state.revealT) / tune.revealTime) : 0;
+        const last = L.opts[L.opts.length - 1], cy0 = L.opts[0].y - 6, ch = last.y + last.h + 6 - cy0;
+        ctx.save(); ctx.globalAlpha *= 1 - lp; ctx.translate(0, -lp * 18);
+        drawCover(PX - 4, cy0, PW + 8, ch, q.kind);
+        ctx.restore();
+        if (state.phase === 'recall') region(PX - 10, cy0, PW + 20, ch, 'reveal');
+      }
       // the exam's dashed rule between the options and the margin note
       ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
       ctx.beginPath(); ctx.moveTo(PX, L.note.y - 4); ctx.lineTo(PX + PW, L.note.y - 4); ctx.stroke(); ctx.setLineDash([]);
@@ -600,7 +639,7 @@ const scenes = {
       ctx.restore();
       // the next button
       if (marked) button(PX, L.btnY, PW, 50, state.qi + 1 < state.qs.length ? '다음 문항' : '채점 결과 보기', 'next', 'red');
-      else text('보기를 탭해서 답하세요', W / 2, L.btnY + 25, 14, C.pencil);
+      else text(state.phase === 'recall' ? '떠올렸으면 가림판을 탭해서 보기를 여세요' : '보기를 탭해서 답하세요', W / 2, L.btnY + 25, 14, C.pencil);
     },
   },
   results: {
@@ -690,7 +729,7 @@ window.game = {
 fit();
 reset();
 scene = params.get('scene') || 'title';
-if (scene === 'play' || scene === 'results') { startSheet('all'); if (params.get('scene') === 'results') { while (scene === 'play') { answer(0); state.t += 1; next(); } } }
+if (scene === 'play' || scene === 'results') { startSheet('all'); if (params.get('scene') === 'results') { while (scene === 'play') { state.phase = 'ask'; answer(0); state.t += 1; next(); } } }
 last = clock.now();
 if (params.get('manual') === '1') drawFrame();
 else { requestAnimationFrame(frame); setInterval(timer, 50); }

@@ -14,6 +14,11 @@ window.CONFIG = {
   knownEvery: { value: 3, min: 2, max: 6, step: 1 },      // 새 단어 사이에 아는 단어를 몇 번째마다 하나씩 (뒤집힌 형식으로)
   masterBox: { value: 3, min: 2, max: 6, step: 1 },       // 이 상자에 닿으면 "외운 단어" (첫 정답 = 2, 그 뒤 정답마다 +1, 오답 = 1)
 
+  // ---- 먼저 떠올리기 ----
+  recallFirst: { value: 1, min: 0, max: 1, step: 1 },        // 1: 보기를 가림판으로 가리고, 답을 떠올린 뒤 탭해서 연다 · 0: 보기를 바로 보여 준다
+  revealTime: { value: 0.2, min: 0, max: 0.6, step: 0.02 },  // 가림판이 걷히는 초
+  revealGuard: { value: 0.3, min: 0, max: 1, step: 0.05 },   // 가림판을 걷은 직후 이 초 동안은 탭이 답이 되지 않는다 (같은 손가락 두 번 탭 방지)
+
   // ---- 빨간 펜 ----
   penTime: { value: 0.38, min: 0.1, max: 1.2, step: 0.02 },   // 동그라미/빗금 한 획에 걸리는 초
   noteDelay: { value: 0.22, min: 0, max: 1, step: 0.02 },     // 획이 끝나고 해설이 적히기까지 초
