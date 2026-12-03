@@ -4,8 +4,8 @@
 // Every tuning value lives here, each with value, min, max and step. The game reads them live
 // through tune.<name> (index.html); the tweak panel, an add-on, writes them back here.
 window.CONFIG = {
-  seed: 1, // every gameplay random call reads rng(), seeded from this plus the sheets solved (or ?seed=)
-  volume: { value: 0.5, min: 0, max: 1, step: 0.05 },
+  seed: 1, // checks only (?fresh=1): players get their own random seed, drawn once per browser and saved; ?seed= fixes it
+  volume: { value: 0.8, min: 0, max: 1, step: 0.05 },  // 전체 소리 크기 (폰 스피커에서 들리게 0.5 → 0.8)
 
   // ---- 시험지 한 장 ----
   perSheet: { value: 10, min: 4, max: 20, step: 1 },      // 문항 수 (한 문항 = 100 / perSheet 점)

@@ -50,7 +50,7 @@ const events = []; // window.game.events: anything the game wants a run to see
 
 // ---- Colours (brief: Look) ----------------------------------------------------------------
 const C = { paper: '#f4efe2', paperEdge: '#e4dcc8', ink: '#2b2a28', red: '#d23a2e', redSoft: 'rgba(210,58,46,.12)',
-  pencil: '#8a857a', desk: '#3a3f47', deskDark: '#2c3037', line: '#cfc6b0', fold: '#ddd4bf' };
+  pencil: '#8a857a', solved: '#b5ad9c', desk: '#3a3f47', deskDark: '#2c3037', line: '#cfc6b0', fold: '#ddd4bf' };
 
 // ---- Words (data.js, copied from On-Call's 단어장) -------------------------------------------
 const D = window.VOCA_DATA;
@@ -71,9 +71,18 @@ function loadSave() {
 }
 function writeSave() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private window */ } }
 let save = loadSave();
+// Each browser draws its own seed once and keeps it with the save, so two phones (or Safari and an
+// in-app browser) never get the same sheets. ?seed= or ?fresh=1 (the checks) keep it fixed.
+if (!save.seed) {
+  let r = 0;
+  try { r = crypto.getRandomValues(new Uint32Array(1))[0]; } catch (e) { r = Date.now() >>> 0; }
+  save.seed = params.get('fresh') === '1' ? CONFIG.seed : (r || 1);
+  if (params.get('fresh') !== '1') writeSave();
+}
 const weakIds = () => ALL.filter(id => save.boxes[id] === 1).sort((a, b) => (save.at[a] || 0) - (save.at[b] || 0));
 const isMastered = id => (save.boxes[id] || 0) >= tune.masterBox;
 const masteredIn = ids => ids.filter(isMastered).length;
+const seenIn = ids => ids.filter(id => save.boxes[id] != null).length;
 const poolOf = scope => scope === 'all' ? ALL : ALL.filter(id => WORDS[id].field === scope);
 
 // ---- Screen ---------------------------------------------------------------------------
@@ -142,7 +151,9 @@ addEventListener('keydown', e => {
   if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Enter') e.preventDefault();
 });
 addEventListener('keyup', e => down.delete(e.code));
-addEventListener('pointerdown', () => startAudio());
+// Phones start audio only from a finished tap (iOS: touchend / click), so every one of them tries.
+for (const ev of ['pointerdown', 'pointerup', 'touchend', 'click']) addEventListener(ev, () => startAudio(), { passive: true });
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && audio) startAudio(); });
 addEventListener('blur', () => down.clear());
 const tapped = act => { const i = taps.indexOf(act); if (i >= 0) { taps.splice(i, 1); return true; } return false; };
 const tappedPrefix = p => { const i = taps.findIndex(a => a.startsWith(p)); if (i < 0) return null; const a = taps[i]; taps.splice(i, 1); return a.slice(p.length); };
@@ -157,9 +168,14 @@ function startAudio() {
     // a pen-on-paper noise: fixed, not gameplay, so it uses its own little generator
     const len = Math.floor(ac.sampleRate * 0.5), buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
     let s = 12345; for (let i = 0; i < len; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; d[i] = s / 0x3fffffff - 1; }
-    audio = { ac, out, noise: buf };
+    audio = { ac, out, noise: buf, unlocked: false };
+    // iPhone: play as media, so the ring/silent switch does not mute the game (the speaker icon does)
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older Safari */ }
   }
-  if (audio.ac.state === 'suspended') audio.ac.resume();
+  if (audio.ac.state !== 'running') { const p = audio.ac.resume(); if (p && p.catch) p.catch(() => {}); }
+  if (!audio.unlocked) { // a silent blip inside the tap: the old iOS way to wake the output
+    try { const b = audio.ac.createBuffer(1, 1, 22050), src = audio.ac.createBufferSource(); src.buffer = b; src.connect(audio.ac.destination); src.start(0); audio.unlocked = true; } catch (e) { /* tried again next tap */ }
+  }
 }
 function setMuted(m) { muted = m; save.muted = m; writeSave(); if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
 addEventListener('tune', () => setMuted(muted));
@@ -178,10 +194,10 @@ function scratch(dur, freq, vol = 0.18, at = 0) { // the red pen on paper
   src.connect(bp).connect(g).connect(audio.out); src.start(t); src.stop(t + dur + 0.02);
 }
 const sfx = {
-  right() { scratch(tune.penTime, 2600, 0.16); tone(660, 0.18, 'sine', 0.06, tune.penTime * 0.8); tone(990, 0.28, 'sine', 0.05, tune.penTime * 0.8 + 0.07); },
-  wrong() { scratch(0.12, 1800, 0.2); scratch(tune.penTime * 0.8, 2600, 0.14, 0.16); tone(196, 0.3, 'triangle', 0.05, 0.05); },
-  page() { scratch(0.16, 900, 0.08); },
-  score() { scratch(tune.scoreTime * 0.6, 2200, 0.16); scratch(0.15, 2400, 0.14, tune.scoreTime * 0.7); scratch(0.15, 2400, 0.14, tune.scoreTime * 0.85); },
+  right() { scratch(tune.penTime, 2600, 0.4); tone(660, 0.18, 'sine', 0.2, tune.penTime * 0.8); tone(990, 0.3, 'sine', 0.17, tune.penTime * 0.8 + 0.07); },
+  wrong() { scratch(0.12, 1800, 0.45); scratch(tune.penTime * 0.8, 2600, 0.35, 0.16); tone(196, 0.32, 'triangle', 0.18, 0.05); },
+  page() { scratch(0.16, 900, 0.2); },
+  score() { scratch(tune.scoreTime * 0.6, 2200, 0.4); scratch(0.15, 2400, 0.35, tune.scoreTime * 0.7); scratch(0.15, 2400, 0.35, tune.scoreTime * 0.85); },
 };
 
 // ---- Red pen: strokes drawn over time, never closing exactly (brief: signature) -------------
@@ -336,7 +352,7 @@ function makeSheet(mode, scope) {
 // ---- Scenes -------------------------------------------------------------------------------
 let scene, state;
 function reset() {
-  seed = Number(params.get('seed')) || (CONFIG.seed + save.sheets * 7919);
+  seed = Number(params.get('seed')) || ((save.seed + save.sheets * 7919) | 0);
   state = { t: 0, score: 0, gained: '', sel: 0, qs: [], qi: 0, picks: [], phase: 'ask', markT: 0, flipT: 0, scoreT: 0,
     mode: 'all', newlyMastered: 0, right: 0 };
 }
@@ -466,7 +482,7 @@ const scenes = {
       if (pressed('ArrowRight')) i = Math.min(sc.length - 1, i + 1);
       if (pressed('ArrowLeft')) i = Math.max(0, i - 1);
       const t = tappedPrefix('scope:'); if (t) i = sc.indexOf(t);
-      if (sc[i] !== save.scope) { save.scope = sc[i]; writeSave(); state.selT = state.t; scratch(0.12, 2400, 0.1); }
+      if (sc[i] !== save.scope) { save.scope = sc[i]; writeSave(); state.selT = state.t; scratch(0.12, 2400, 0.25); }
       if (pressed('Enter') || pressed('Space') || tapped('start')) { startSheet('all'); return; }
       if ((pressed('KeyR') || tapped('weak')) && weakIds().length) startSheet('weak');
     },
@@ -474,20 +490,24 @@ const scenes = {
       regions = [];
       drawPaper(save.sheets + 1);
       header(`제 ${save.sheets + 1}회 · 응시 영역을 고르세요`, null);
-      const weak = weakIds().length, mast = masteredIn(ALL);
+      const weak = weakIds().length, mast = masteredIn(ALL), seen = seenIn(ALL);
       text('백엔드 키워드 시험지', W / 2, 150, 28, C.ink, 'center', SERIF, 'bold');
       text(`${FIELDS.length}개 영역 · ${ALL.length}개 키워드 · 한 장에 ${tune.perSheet}문항`, W / 2, 182, 14, C.pencil);
       // stats strip
-      const sy = 204, sw = PW / 3;
-      [['푼 시험지', `${save.sheets}장`], ['외운 키워드', `${mast}`], ['오답노트', `${weak}개`]].forEach(([k, v], i) => {
+      const sy = 198, sw = PW / 4;
+      [['푼 시험지', `${save.sheets}장`, C.ink], ['푼 키워드', `${seen}`, C.ink], ['외운 키워드', `${mast}`, mast ? C.red : C.ink], ['오답노트', `${weak}개`, weak ? C.red : C.ink]].forEach(([k, v, c], i) => {
         const x = PX + i * sw;
         if (i) { ctx.fillStyle = C.line; ctx.fillRect(x, sy + 4, 1, 40); }
         text(k, x + sw / 2, sy + 13, 12.5, C.pencil);
-        text(v, x + sw / 2, sy + 36, 19, i === 2 && weak ? C.red : C.ink, 'center', SERIF, 'bold');
+        text(v, x + sw / 2, sy + 36, 19, c, 'center', SERIF, 'bold');
       });
-      ctx.fillStyle = C.ink; ctx.fillRect(PX, sy + 56, PW, 0.8);
+      // the bar's legend: grey = solved, red = learned (right twice in a row)
+      const ly = sy + 58;
+      ctx.fillStyle = C.solved; ctx.fillRect(PX + 2, ly - 2, 14, 4); text('푼 키워드', PX + 20, ly, 12, C.pencil, 'left');
+      ctx.fillStyle = C.red; ctx.fillRect(PX + 92, ly - 2, 14, 4); text('외운 키워드 (두 번 연속 맞히면)', PX + 110, ly, 12, C.pencil, 'left');
+      ctx.fillStyle = C.ink; ctx.fillRect(PX, sy + 70, PW, 0.8);
       // scope chips: 2 columns
-      const sc = scopes(), cw = (PW - 10) / 2, top = sy + 72;
+      const sc = scopes(), cw = (PW - 10) / 2, top = sy + 76;
       const avail = H - 196 - top, ch = Math.max(26, Math.min(34, Math.floor(avail / Math.ceil(sc.length / 2))));
       sc.forEach((id, i) => {
         const x = PX + (i % 2) * (cw + 10), y = top + Math.floor(i / 2) * ch;
@@ -495,8 +515,12 @@ const scenes = {
         const label = id === 'all' ? '전체 랜덤' : fieldTitle(id);
         let lf = 14; ctx.font = font(lf, SERIF, sel ? 'bold' : ''); while (lf > 11 && ctx.measureText(label).width > cw - 52) ctx.font = font(--lf, SERIF, sel ? 'bold' : '');
         text(label, x + 6, y + ch / 2, lf, sel ? C.red : C.ink, 'left', SERIF, sel ? 'bold' : '');
-        text(`${masteredIn(ids)}/${ids.length}`, x + cw - 4, y + ch / 2 + 1, 12, C.pencil, 'right');
-        ctx.fillStyle = C.line; ctx.fillRect(x, y + ch - 1, cw, 0.7);
+        const sn = seenIn(ids), mn = masteredIn(ids);
+        text(`${sn}/${ids.length}`, x + cw - 4, y + ch / 2 + 1, 12, sn ? C.ink : C.pencil, 'right');
+        // progress bar along the bottom: solved in grey, learned in red over it
+        ctx.fillStyle = C.line; ctx.fillRect(x, y + ch - 2, cw, 1);
+        ctx.fillStyle = C.solved; ctx.fillRect(x, y + ch - 3, cw * sn / ids.length, 3);
+        ctx.fillStyle = C.red; ctx.fillRect(x, y + ch - 3, cw * mn / ids.length, 3);
         if (sel) penCircle(x + cw / 2 - 6, y + ch / 2, cw / 2 - 2, ch / 2 - 1, ease((state.t - (state.selT || -9)) / tune.penTime), i + 0.5, 2);
         region(x, y, cw, ch, 'scope:' + id);
       });
@@ -603,7 +627,7 @@ const scenes = {
       let y = 166;
       text(`${state.qs.length}문항 중 ${state.right}문항 정답`, PX, y, 18, C.ink, 'left', SERIF, 'bold');
       y += 26;
-      text([state.gained, `오답노트 ${weak}개`, `외운 키워드 ${masteredIn(ALL)}/${ALL.length}`].filter(Boolean).join(' · '), PX, y, 14, C.pencil, 'left');
+      text([state.gained, `오답노트 ${weak}개`, `푼 키워드 ${seenIn(ALL)} · 외운 키워드 ${masteredIn(ALL)}`].filter(Boolean).join(' · '), PX, y, 14, C.pencil, 'left');
       y += 22;
       ctx.fillStyle = C.ink; ctx.fillRect(PX, y, PW, 0.8); y += 12;
       const by = H - 192;
