@@ -10,6 +10,8 @@
 
 운영체제 · 네트워크 · 자료구조 및 알고리즘 · JVM · Java / Kotlin · Spring Framework · 데이터베이스 · 트랜잭션 · JPA / Hibernate · Redis / Cache · Kafka / Messaging · 분산 시스템 · 인증 및 보안 · 객체지향 및 디자인 패턴 · 소프트웨어 아키텍처 · 인프라 및 Kubernetes · Istio / Service Mesh · 관측성 및 운영 · Elasticsearch · AI / LLM · RAG · Keycloak
 
+내용은 2026-12-03에 공식 문서(RFC, MySQL·PostgreSQL, Spring, Kafka, kubernetes.io, elastic.co, keycloak.org 등)와 대조해 팩트체크했습니다. 틀린 설명이 보이면 이슈로 알려 주세요.
+
 ## 어떻게 푸나
 
 - 표지에서 영역을 고르고(기본은 전체 랜덤) **시험 시작**을 누릅니다.
@@ -35,4 +37,4 @@
 | `index.html` | 게임 전체(캔버스 하나에 그림) |
 | `config.js` | 한 장의 문항 수, 오답노트 단어 수, 펜 속도 같은 조절 값 |
 | `data.js` | 18개 영역 581개 키워드 |
-| `data-more.js` | Elasticsearch · AI / LLM · RAG · Keycloak 영역 90개 키워드 (공식 문서와 대조해 검토함) |
+| `data-more.js` | Elasticsearch · AI / LLM · RAG · Keycloak 영역 90개 키워드 |
