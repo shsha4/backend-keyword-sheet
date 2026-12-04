@@ -10,8 +10,12 @@ window.CONFIG = {
   // ---- 시험지 한 장 ----
   perSheet: { value: 10, min: 4, max: 20, step: 1 },      // 문항 수 (한 문항 = 100 / perSheet 점)
   options: { value: 4, min: 3, max: 5, step: 1 },         // 보기 수
-  weakPerSheet: { value: 4, min: 0, max: 10, step: 1 },   // 한 장에 섞는 오답노트 단어 최대 수 (나머지는 새 단어·아는 단어)
-  knownEvery: { value: 3, min: 2, max: 6, step: 1 },      // 새 단어 사이에 아는 단어를 몇 번째마다 하나씩 (뒤집힌 형식으로)
+  weakPerSheet: { value: 2, min: 0, max: 10, step: 1 },   // 한 장에 섞는 오답노트 단어 최대 수 (나머지는 새 단어·아는 단어)
+  weakRest: { value: 2, min: 0, max: 6, step: 1 },        // 틀린 단어는 이 장 수만큼 쉬고 나온다 (방금 본 답을 기억해 맞히지 않게)
+  weakFix: { value: 2, min: 1, max: 4, step: 1 },         // 오답노트에서 빠지려면 서로 다른 장에서 이만큼 맞혀야 한다
+  knownEvery: { value: 4, min: 2, max: 8, step: 1 },      // 새 단어 사이에 아는 단어를 몇 번째마다 하나씩 (다시 볼 때가 된 것만)
+  knownGap: { value: 2, min: 1, max: 6, step: 1 },        // 아는 단어를 다시 내기까지 장 수: 맞힌 횟수마다 두 배 (2장 → 4장 → 8장)
+  nearPool: { value: 6, min: 3, max: 12, step: 1 },       // 오답 보기 후보: 같은 영역에서 정의가 가장 비슷한 이만큼 중에서 고른다
   masterBox: { value: 3, min: 2, max: 6, step: 1 },       // 이 상자에 닿으면 "외운 단어" (첫 정답 = 2, 그 뒤 정답마다 +1, 오답 = 1)
 
   // ---- 먼저 떠올리기 ----

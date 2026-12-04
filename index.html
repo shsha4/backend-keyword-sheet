@@ -19,6 +19,7 @@
 <script src="config.js"></script>
 <script src="data.js"></script>
 <script src="data-more.js"></script>
+<script src="examples.js"></script>
 <script>
 'use strict';
 // 백엔드 키워드 시험지: a vertical exam sheet of 10 multiple-choice questions, marked in red pen.
@@ -34,9 +35,10 @@ let H = 860;
 const PIXEL = false;
 const SERIF = "'Nanum Myeongjo','AppleMyungjo','Noto Serif KR','Noto Serif CJK KR','Source Han Serif K','Batang','BatangChe',serif";
 const PEN = "'Nanum Pen Script','Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Noto Sans CJK KR',sans-serif";
+const MONO = "'SF Mono','Menlo','D2Coding','Consolas','Noto Sans Mono CJK KR',monospace";
 const FONT = SERIF;
 const TITLE = '백엔드 키워드 시험지';
-const CONTROLS = ['답을 먼저 떠올리고 → 가림판 탭 → 보기 탭', '키보드: Enter 보기 열기 · 1~4 고르기 · M 소리'];
+const CONTROLS = ['답을 먼저 떠올리고 → 가림판 탭 → 보기 탭', '키보드: Enter 보기 열기 · 1~4 고르기 · E 예시 · M 소리'];
 const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
 const CHEAP = params.get('render') === 'cheap';
 let seed;
@@ -55,18 +57,31 @@ const C = { paper: '#f4efe2', paperEdge: '#e4dcc8', ink: '#2b2a28', red: '#d23a2
 // ---- Words (data.js, copied from On-Call's 단어장) -------------------------------------------
 const D = window.VOCA_DATA;
 const WORDS = {}, ALL = [];
-for (const [field, name, def, note] of D.words) { const id = field + ':' + name; WORDS[id] = { id, field, name, def, note }; ALL.push(id); }
+const EX = window.VOCA_EXAMPLES || {};
+for (const [field, name, def, note] of D.words) { const id = field + ':' + name; WORDS[id] = { id, field, name, def, note, ex: EX[id] || '' }; ALL.push(id); }
 const FIELDS = D.fields;
 const fieldTitle = id => (FIELDS.find(f => f.id === id) || { title: '전체 랜덤' }).title;
 const GROUPS = D.groups.map(g => g.filter(id => WORDS[id]));
 const IN_GROUP = new Set(GROUPS.flat());
+// Same keyword, other field (Heap in 자료구조 and in JVM): the name without its brackets, and the
+// English in them. Two words sharing a key never sit on one sheet, nor in one question's options.
+const nameKeys = name => {
+  const k = s => s.replace(/[\s\-_/·.]/g, '').toLowerCase();
+  const m = name.match(/\(([^)]*)\)/);
+  return [k(name.replace(/\(.*?\)/g, '')), m && k(m[1])].filter(Boolean);
+};
+const KEYS = {};
+for (const id of ALL) KEYS[id] = nameKeys(WORDS[id].name);
+const sameName = (a, b) => KEYS[a].some(k => KEYS[b].includes(k));
 
 // ---- Save: the phone's localStorage -------------------------------------------------------
 const SAVE_KEY = 'keyword-sheet.v1';
-function freshSave() { return { boxes: {}, at: {}, n: 0, sheets: 0, scope: 'all', muted: false }; }
+// boxes: 1 = 오답노트, 2+ = right that many times · at: answer order · sh: the sheet it was last
+// asked on · k: the form it was last asked in · fix: right answers since it went to 오답노트
+function freshSave() { return { v: 2, boxes: {}, at: {}, sh: {}, k: {}, fix: {}, n: 0, sheets: 0, scope: 'all', muted: true }; }
 function loadSave() {
   if (params.get('fresh') === '1') return freshSave();
-  try { const v = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); if (v && v.boxes) return Object.assign(freshSave(), v); } catch (e) { /* broken save starts over */ }
+  try { const v = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); if (v && v.boxes) return Object.assign(freshSave(), v, v.v ? {} : { v: 2, muted: true }); } catch (e) { /* broken save starts over */ }
   return freshSave();
 }
 function writeSave() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private window */ } }
@@ -79,7 +94,14 @@ if (!save.seed) {
   save.seed = params.get('fresh') === '1' ? CONFIG.seed : (r || 1);
   if (params.get('fresh') !== '1') writeSave();
 }
-const weakIds = () => ALL.filter(id => save.boxes[id] === 1).sort((a, b) => (save.at[a] || 0) - (save.at[b] || 0));
+/** Sheets since the word was last asked (a save from before sh counts as long ago). */
+const since = id => save.sheets - (save.sh[id] ?? -999);
+const byAt = (a, b) => (save.at[a] || 0) - (save.at[b] || 0);
+const weakAll = (pool = ALL) => pool.filter(id => save.boxes[id] === 1);
+/** 오답노트 words that have rested long enough to come back. */
+const weakIds = (pool = ALL) => weakAll(pool).filter(id => since(id) > tune.weakRest).sort(byAt);
+/** How due a known word is: 1 = due now. Each right answer doubles the wait. */
+const dueness = id => since(id) / (tune.knownGap * Math.pow(2, save.boxes[id] - 2));
 const isMastered = id => (save.boxes[id] || 0) >= tune.masterBox;
 const masteredIn = ids => ids.filter(isMastered).length;
 const seenIn = ids => ids.filter(id => save.boxes[id] != null).length;
@@ -124,6 +146,17 @@ function wrap(s, maxW, f) {
   }
   if (line) out.push(line);
   return out.length ? out : [''];
+}
+/** Wraps a line of code: keeps its indent, breaks by letters, and indents what runs over. */
+function wrapCode(s, maxW, f) {
+  ctx.font = f;
+  const out = [], ind = s.match(/^ */)[0] + '  ';
+  let line = '';
+  for (const ch of s) {
+    if (ctx.measureText(line + ch).width > maxW && line.trim()) { out.push(line); line = ind + ch; } else line += ch;
+  }
+  out.push(line);
+  return out;
 }
 function lines(ls, x, y, lh, size, c, align = 'left', fam = SERIF, weight = '') {
   ls.forEach((l, i) => text(l, x, y + i * lh + lh / 2, size, c, align, fam, weight));
@@ -334,37 +367,54 @@ function header(sub, scoreDraw) {
 
 // ---- Sheets: which words, in what form, with which options ---------------------------------
 function shuffle(xs) { const a = xs.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
-/** The form for a word: never asked → 정의→용어; weak → its 짝 if any; known → turned around. */
-function kindFor(box, hasGroup) {
+/** The form for a word. Never asked: 정의→용어. Known: turned around every other time. 오답노트:
+ *  never the form it was missed or last fixed in, so a remembered answer does not carry over. */
+function kindFor(id) {
+  const box = save.boxes[id], g = IN_GROUP.has(id);
   if (box == null || box === 0) return 'def';
-  if (box === 1) return hasGroup ? 'pair' : 'def';
+  if (box === 1) return save.k[id] === 'term' ? (g ? 'pair' : 'def') : 'term';
   if (box % 2 === 0) return 'term';
-  return hasGroup ? 'pair' : 'def';
+  return g ? 'pair' : 'def';
 }
+// How alike two definitions read: shared two-letter pieces of name and definition, a piece that
+// shows up in few words weighing more (IDF), over all the pieces either has.
+const bigrams = t => { const c = t.toLowerCase().replace(/[^0-9a-z가-힣]/g, ''), b = new Set(); for (let i = 0; i < c.length - 1; i++) b.add(c.slice(i, i + 2)); return b; };
+const BG = {}, DF = new Map();
+for (const id of ALL) { BG[id] = bigrams(WORDS[id].name + ' ' + WORDS[id].def); for (const g of BG[id]) DF.set(g, (DF.get(g) || 0) + 1); }
+const idf = g => Math.log(ALL.length / (DF.get(g) || 1));
+function alike(a, b) {
+  let both = 0, either = 0;
+  for (const g of BG[a]) { const w = idf(g); either += w; if (BG[b].has(g)) both += w; }
+  for (const g of BG[b]) if (!BG[a].has(g)) either += idf(g);
+  return either ? both / either : 0;
+}
+const NEAR = {}; // same-field words, most alike first; filled on first use
+const nearOf = id => NEAR[id] || (NEAR[id] = ALL.filter(o => o !== id && WORDS[o].field === WORDS[id].field)
+  .map(o => [o, alike(id, o)]).sort((a, b) => b[1] - a[1]).map(x => x[0]));
+/** The options: its 헷갈리는 짝 first, then a few of the most alike words in its field, drawn at random. */
 function optionsFor(w, kind) {
   const n = tune.options, picked = [w.id];
-  if (kind === 'pair') for (const id of shuffle([...new Set(GROUPS.filter(g => g.includes(w.id)).flat())])) if (picked.length < n && !picked.includes(id)) picked.push(id);
-  for (const id of shuffle(ALL.filter(id => WORDS[id].field === w.field && id !== w.id))) {
-    if (picked.length >= n) break;
-    if (!picked.includes(id) && !(kind === 'term' && WORDS[id].def === w.def)) picked.push(id);
-  }
+  const fits = id => picked.length < n && !picked.some(p => p === id || sameName(p, id)) && !(kind === 'term' && WORDS[id].def === w.def);
+  for (const id of shuffle([...new Set(GROUPS.filter(g => g.includes(w.id)).flat())])) if (fits(id)) picked.push(id);
+  const near = nearOf(w.id);
+  for (const id of shuffle(near.slice(0, tune.nearPool)).concat(near.slice(tune.nearPool))) if (fits(id)) picked.push(id);
   return shuffle(picked);
 }
-/** A new sheet: weak words first (a few), then fresh words with a known one every few, shuffled. */
+/** A new sheet: a few rested 오답노트 words, then fresh words with a known one that is due every few.
+ *  A small field that runs out of both fills up with the known words closest to due. */
 function makeSheet(mode, scope) {
-  const N = tune.perSheet;
-  let ids;
-  if (mode === 'weak') ids = weakIds().slice(0, N);
+  const N = tune.perSheet, ids = [];
+  const add = id => { if (id && ids.length < N && !ids.some(o => o === id || sameName(o, id))) ids.push(id); };
+  if (mode === 'weak') weakIds().forEach(add);
   else {
-    const pool = poolOf(scope);
-    const weak = pool.filter(id => save.boxes[id] === 1).sort((a, b) => (save.at[a] || 0) - (save.at[b] || 0)).slice(0, tune.weakPerSheet);
+    const pool = poolOf(scope), known = id => (save.boxes[id] || 0) > 1;
+    for (const id of weakIds(pool)) { if (ids.length >= tune.weakPerSheet) break; add(id); }
     const fresh = shuffle(pool.filter(id => save.boxes[id] == null));
-    const known = shuffle(pool.filter(id => (save.boxes[id] || 0) > 1)).sort((a, b) => save.boxes[a] - save.boxes[b] || (save.at[a] || 0) - (save.at[b] || 0));
-    const rest = [];
-    for (let k = 0; rest.length < N - weak.length && (fresh.length || known.length); k++) rest.push(((k % tune.knownEvery === tune.knownEvery - 1 && known.length) || !fresh.length ? known : fresh).shift());
-    ids = weak.concat(rest);
+    const due = shuffle(pool.filter(id => known(id) && dueness(id) >= 1)).sort((a, b) => dueness(b) - dueness(a));
+    for (let k = 0; ids.length < N && (fresh.length || due.length); k++) add(((k % tune.knownEvery === tune.knownEvery - 1 && due.length) || !fresh.length ? due : fresh).shift());
+    if (ids.length < N) pool.filter(known).sort((a, b) => dueness(b) - dueness(a)).forEach(add);
   }
-  return shuffle(ids).map(id => { const kind = kindFor(save.boxes[id], IN_GROUP.has(id)); return { id, kind, opts: optionsFor(WORDS[id], kind) }; });
+  return shuffle(ids).map(id => { const kind = kindFor(id); return { id, kind, opts: optionsFor(WORDS[id], kind) }; });
 }
 
 // ---- Scenes -------------------------------------------------------------------------------
@@ -394,8 +444,12 @@ function answer(i) {
   const ok = q.opts[i] === q.id, before = isMastered(q.id);
   state.picks[state.qi] = i; state.phase = 'marked'; state.markT = state.t;
   const b = save.boxes[q.id];
-  save.boxes[q.id] = ok ? (b == null || b === 0 ? 2 : b === 1 ? 2 : b + 1) : 1;
-  save.at[q.id] = ++save.n;
+  if (!ok) { save.boxes[q.id] = 1; save.fix[q.id] = 0; }
+  else if (b === 1) { // 오답노트: out only after weakFix right answers, each on its own sheet
+    save.fix[q.id] = (save.fix[q.id] || 0) + 1;
+    if (save.fix[q.id] >= tune.weakFix) { save.boxes[q.id] = 2; delete save.fix[q.id]; }
+  } else save.boxes[q.id] = b == null || b === 0 ? 2 : b + 1;
+  save.at[q.id] = ++save.n; save.sh[q.id] = save.sheets; save.k[q.id] = q.kind;
   if (!before && isMastered(q.id)) state.newlyMastered++;
   if (ok) { state.right++; state.score = Math.round(state.right * 100 / state.qs.length); }
   writeSave();
@@ -412,8 +466,9 @@ function next() {
 }
 const instruction = { def: '다음 설명에 해당하는 용어는?', term: '다음 용어의 뜻으로 알맞은 것은?', pair: '다음 설명에 해당하는 것은? (헷갈리는 짝)' };
 
-/** Lays the current question out at font size f; returns the blocks and whether it fits. */
-function layoutQ(f) {
+/** Lays the current question out at font size f, with its example if asked and in place of the
+ *  margin note if noNote; returns the blocks and whether it fits. */
+function layoutQ(f, withEx = false, noNote = false) {
   const q = state.qs[state.qi], w = WORDS[q.id];
   const L = { f, q, w };
   let y = 150;
@@ -437,15 +492,29 @@ function layoutQ(f) {
   L.note = { y, f: nf, lh: nlh,
     head: wrap(`정답 ${ni}번 ${w.name}`, PW - 8, font(nf, PEN, 'bold')),
     ls: wrap(w.note, PW - 8, font(nf, PEN)) };
-  y += (L.note.head.length + L.note.ls.length) * nlh + 4;
+  L.noNote = noNote;
+  if (!noNote) y += (L.note.head.length + L.note.ls.length) * nlh + 4;
+  if (withEx && w.ex) {
+    const ef = Math.max(11, f - 4), elh = Math.round(ef * 1.5), efont = font(ef, MONO);
+    const els = w.ex.split('\n').flatMap(l => wrapCode(l, PW - 20, efont));
+    L.ex = { y: y + 4, f: ef, lh: elh, ls: els, h: els.length * elh + 14 };
+    y += L.ex.h + 8;
+  }
   L.bottom = y;
   L.btnY = H - 112;
   L.fits = y <= L.btnY - 6;
   return L;
 }
+/** The largest font the question fits at. Opening the example keeps that font: the example goes
+ *  under the note, or takes the note's place when both do not fit (on a short phone, in smaller type). */
 function layoutFit() {
-  for (let f = tune.fontMax; f >= tune.fontMin; f--) { const L = layoutQ(f); if (L.fits) return L; }
-  return layoutQ(tune.fontMin);
+  let L;
+  for (let f = tune.fontMax; f >= tune.fontMin; f--) { L = layoutQ(f); if (L.fits) break; }
+  if (!state.showEx || !L.w.ex) return L;
+  const E = layoutQ(L.f, true);
+  if (E.fits) return E;
+  for (let f = L.f; f > tune.fontMin - 3; f--) { const S = layoutQ(f, true, true); if (S.fits) return S; } // a short phone: smaller type
+  return layoutQ(tune.fontMin - 3, true, true);
 }
 /** The 10 little boxes under the header: where you are, and how each went. */
 function progressRow(y) {
@@ -512,12 +581,12 @@ const scenes = {
       regions = [];
       drawPaper(save.sheets + 1);
       header(`제 ${save.sheets + 1}회 · 응시 영역을 고르세요`, null);
-      const weak = weakIds().length, mast = masteredIn(ALL), seen = seenIn(ALL);
+      const weak = weakIds().length, weakAllN = weakAll().length, mast = masteredIn(ALL), seen = seenIn(ALL);
       text('백엔드 키워드 시험지', W / 2, 150, 28, C.ink, 'center', SERIF, 'bold');
       text(`${FIELDS.length}개 영역 · ${ALL.length}개 키워드 · 한 장에 ${tune.perSheet}문항`, W / 2, 182, 14, C.pencil);
       // stats strip
       const sy = 198, sw = PW / 4;
-      [['푼 시험지', `${save.sheets}장`, C.ink], ['푼 키워드', `${seen}`, C.ink], ['외운 키워드', `${mast}`, mast ? C.red : C.ink], ['오답노트', `${weak}개`, weak ? C.red : C.ink]].forEach(([k, v, c], i) => {
+      [['푼 시험지', `${save.sheets}장`, C.ink], ['푼 키워드', `${seen}`, C.ink], ['외운 키워드', `${mast}`, mast ? C.red : C.ink], ['오답노트', `${weakAllN}개`, weakAllN ? C.red : C.ink]].forEach(([k, v, c], i) => {
         const x = PX + i * sw;
         if (i) { ctx.fillStyle = C.line; ctx.fillRect(x, sy + 4, 1, 40); }
         text(k, x + sw / 2, sy + 13, 12.5, C.pencil);
@@ -549,7 +618,7 @@ const scenes = {
       // buttons
       const by = H - 186;
       button(PX, by, PW, 48, '시험 시작', 'start', 'red');
-      button(PX, by + 56, PW, 40, `오답노트만 풀기 (${weak})`, 'weak', 'ink', weak > 0);
+      button(PX, by + 56, PW, 40, `오답노트만 풀기 (${weak})` + (weakAllN > weak ? ` · ${weakAllN - weak}개는 쉬는 중` : ''), 'weak', 'ink', weak > 0);
       lines(CONTROLS, W / 2, H - 84, 16, 12.5, C.pencil, 'center');
     },
   },
@@ -574,7 +643,8 @@ const scenes = {
         if (state.phase === 'ask' && state.cursor != null && (pressed('Enter') || pressed('Space'))) answer(state.cursor);
       } else if (state.phase === 'marked') {
         const ready = state.t - state.markT > tune.penTime * 0.6;
-        if (ready && (pressed('Enter') || pressed('Space') || tapped('next'))) { state.cursor = null; next(); }
+        if (pressed('KeyE') || tapped('ex')) state.showEx = !state.showEx;
+        if (ready && (pressed('Enter') || pressed('Space') || tapped('next'))) { state.cursor = null; state.showEx = false; next(); }
       }
       taps = [];
     },
@@ -596,6 +666,10 @@ const scenes = {
       // the passage box
       ctx.strokeStyle = C.ink; ctx.lineWidth = 1.1; ctx.strokeRect(PX + 0.5, L.box.y + 0.5, PW, L.box.h);
       lines(L.box.ls, L.box.bold ? W / 2 : PX + 16, L.box.y + 12, L.box.lh, L.box.f, C.ink, L.box.bold ? 'center' : 'left', SERIF, L.box.bold ? 'bold' : '');
+      // which field it is from, on the box's top rule (the same keyword can live in two fields)
+      const ft = fieldTitle(L.w.field); ctx.font = font(12, SERIF); const ftw = ctx.measureText(ft).width;
+      ctx.fillStyle = C.paper; ctx.fillRect(PX + PW - ftw - 22, L.box.y - 7, ftw + 12, 14);
+      text(ft, PX + PW - 16, L.box.y + 0.5, 12, C.pencil, 'right');
       // options
       L.opts.forEach((o, i) => {
         const cy = o.y + Math.min(o.h, o.lh + 8) / 2, bx = PX + 13;
@@ -626,11 +700,17 @@ const scenes = {
         if (np > 0) {
           ctx.globalAlpha = flip * Math.min(1, np);
           const N = L.note; let y = N.y;
-          if (!ok) { lines(N.head, PX + 4, y, N.lh, N.f, C.red, 'left', PEN, 'bold'); y += N.head.length * N.lh; }
-          lines(N.ls, PX + 4, y, N.lh, N.f, C.red, 'left', PEN);
-          y += N.ls.length * N.lh;
-          // what the wrong pick means, when there is room
-          if (!ok && q.kind !== 'term') {
+          if (!L.noNote) {
+            if (!ok) { lines(N.head, PX + 4, y, N.lh, N.f, C.red, 'left', PEN, 'bold'); y += N.head.length * N.lh; }
+            lines(N.ls, PX + 4, y, N.lh, N.f, C.red, 'left', PEN);
+            y += N.ls.length * N.lh;
+          }
+          if (L.ex) { // the example, in code type under the note
+            const E = L.ex;
+            ctx.fillStyle = 'rgba(43,42,40,.05)'; ctx.fillRect(PX, E.y, PW, E.h);
+            ctx.fillStyle = C.ink; ctx.fillRect(PX, E.y, 2, E.h);
+            lines(E.ls, PX + 12, E.y + 7, E.lh, E.f, C.ink, 'left', MONO);
+          } else if (!ok && q.kind !== 'term') { // what the wrong pick means, when there is room
             const pw = WORDS[q.opts[pick]], pls = wrap(`(고른 ${pw.name}: ${pw.def})`, PW - 8, font(N.f - 1, SERIF));
             if (y + pls.length * N.lh <= L.btnY - 6) lines(pls, PX + 4, y + 2, N.lh - 1, N.f - 1, C.pencil, 'left');
           }
@@ -638,7 +718,12 @@ const scenes = {
       }
       ctx.restore();
       // the next button
-      if (marked) button(PX, L.btnY, PW, 50, state.qi + 1 < state.qs.length ? '다음 문항' : '채점 결과 보기', 'next', 'red');
+      const nextLabel = state.qi + 1 < state.qs.length ? '다음 문항' : '채점 결과 보기';
+      if (marked && L.w.ex) {
+        const ew = 104;
+        button(PX, L.btnY, ew, 50, state.showEx ? '예시 닫기' : '예시 보기', 'ex', 'ink');
+        button(PX + ew + 10, L.btnY, PW - ew - 10, 50, nextLabel, 'next', 'red');
+      } else if (marked) button(PX, L.btnY, PW, 50, nextLabel, 'next', 'red');
       else text(state.phase === 'recall' ? '떠올렸으면 가림판을 탭해서 보기를 여세요' : '보기를 탭해서 답하세요', W / 2, L.btnY + 25, 14, C.pencil);
     },
   },
@@ -666,7 +751,7 @@ const scenes = {
       let y = 166;
       text(`${state.qs.length}문항 중 ${state.right}문항 정답`, PX, y, 18, C.ink, 'left', SERIF, 'bold');
       y += 26;
-      text([state.gained, `오답노트 ${weak}개`, `푼 키워드 ${seenIn(ALL)} · 외운 키워드 ${masteredIn(ALL)}`].filter(Boolean).join(' · '), PX, y, 14, C.pencil, 'left');
+      text([state.gained, `오답노트 ${weakAll().length}개`, `푼 키워드 ${seenIn(ALL)} · 외운 키워드 ${masteredIn(ALL)}`].filter(Boolean).join(' · '), PX, y, 14, C.pencil, 'left');
       y += 22;
       ctx.fillStyle = C.ink; ctx.fillRect(PX, y, PW, 0.8); y += 12;
       const by = H - 192;
@@ -683,6 +768,7 @@ const scenes = {
           if (y + need > by - 24) break;
           penSlash(PX + 2, y + 16, PX + 14, y + 2, 1, shown, 2);
           text(w.name, PX + 22, y + 9, 16, C.ink, 'left', SERIF, 'bold');
+          ctx.font = font(16, SERIF, 'bold'); text(fieldTitle(w.field), PX + 30 + ctx.measureText(w.name).width, y + 10, 12, C.pencil, 'left');
           lines(dls, PX + 22, y + 20, 19, 14, C.ink, 'left');
           y += need; shown++;
         }
